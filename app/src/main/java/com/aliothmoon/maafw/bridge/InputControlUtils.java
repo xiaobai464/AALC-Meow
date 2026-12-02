@@ -127,7 +127,7 @@ public final class InputControlUtils {
             if (info == null) {
                 return;
             }
-            String uniqueId = info.getUniqueId();
+            String uniqueId = info.uniqueId();
             if (uniqueId == null || uniqueId.isEmpty()) {
                 return;
             }
