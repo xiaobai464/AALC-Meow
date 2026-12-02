@@ -108,8 +108,12 @@ object VirtualDisplayManager {
             val surface = NativeBridgeLib.setupNativeCapturer(cfg.width, cfg.height)
             createVirtualDisplay(surface, cfg)
 
-            Ln.i("VirtualDisplayManager started, displayId=${displayId.get()}")
-            return displayId.get()
+            val id = displayId.get()
+            runCatching {
+                com.aliothmoon.maafw.bridge.InputControlUtils.associateDisplayPort(id)
+            }.onFailure { Ln.w("associateDisplayPort failed", it) }
+            Ln.i("VirtualDisplayManager started, displayId=$id")
+            return id
         } catch (e: Exception) {
             Ln.e("VirtualDisplayManager start failed", e)
             state.set(STATE_IDLE)
@@ -118,6 +122,8 @@ object VirtualDisplayManager {
     }
 
     private fun releaseResources() {
+        runCatching { com.aliothmoon.maafw.bridge.InputControlUtils.releasePortAssociation() }
+            .onFailure { Ln.w("releasePortAssociation failed", it) }
         virtualDisplay.getAndSet(null)?.release()
         NativeBridgeLib.releaseNativeCapturer()
         displayId.set(DISPLAY_NONE)

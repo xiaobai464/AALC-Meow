@@ -13,6 +13,7 @@ import com.aliothmoon.maafw.third.Ln;
 import com.aliothmoon.maafw.third.wrappers.InputManager;
 import com.aliothmoon.maafw.third.wrappers.ServiceManager;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -32,6 +33,9 @@ public final class InputControlUtils {
             new MotionEvent.PointerCoords[TouchPointerSequence.MAX_CONTACTS];
     private static InputManager manager;
     private static volatile ITouchEventCallback touchCallback;
+    /** 已把真实触摸端口关联到哪块 display；-1 表示未关联 */
+    private static volatile int portAssociatedDisplayId = -1;
+    private static volatile String portAssociatedName;
     /**
      * 在场手指；只整体换引用，注入失败时保持与系统侧一致
      */
@@ -86,6 +90,7 @@ public final class InputControlUtils {
      */
     private static boolean inject(MotionEvent event, int displayId, int mode, int reportIndex) {
         try {
+            ensurePortAssociation(displayId);
             if (!setDisplayId(event, displayId)) {
                 return false;
             }
@@ -94,6 +99,92 @@ public final class InputControlUtils {
         } finally {
             event.recycle();
         }
+    }
+
+    /**
+     * 虚拟屏没有 input port 时（dumpsys input 里 port=<none>），
+     * 把真实触摸屏的 phys 端口关联到目标 display 的 uniqueId 上，
+     * 事件才能被 InputDispatcher 路由过去。见 scrcpy PR #6009。
+     */
+    public static void associateDisplayPort(int displayId) {
+        ensurePortAssociation(displayId);
+    }
+
+    private static void ensurePortAssociation(int displayId) {
+        if (displayId == 0 || portAssociatedDisplayId == displayId) {
+            return;
+        }
+        try {
+            String port = detectTouchPort();
+            if (port == null) {
+                return;
+            }
+            com.aliothmoon.maafw.third.wrappers.DisplayManager dm = ServiceManager.getDisplayManager();
+            if (dm == null) {
+                return;
+            }
+            com.aliothmoon.maafw.third.DisplayInfo info = dm.getDisplayInfo(displayId);
+            if (info == null) {
+                return;
+            }
+            String uniqueId = info.getUniqueId();
+            if (uniqueId == null || uniqueId.isEmpty()) {
+                return;
+            }
+            releasePortAssociation();
+            getManager().addUniqueIdAssociationByPort(port, uniqueId);
+            portAssociatedDisplayId = displayId;
+            portAssociatedName = port;
+            Ln.i(TAG + ": associated input port " + port + " -> " + uniqueId);
+        } catch (Throwable t) {
+            Ln.w(TAG + ": ensurePortAssociation failed", t);
+        }
+    }
+
+    public static void releasePortAssociation() {
+        String port = portAssociatedName;
+        if (port == null) {
+            return;
+        }
+        try {
+            getManager().removeUniqueIdAssociationByPort(port);
+            Ln.i(TAG + ": released input port " + port);
+        } catch (Throwable t) {
+            Ln.w(TAG + ": releasePortAssociation failed", t);
+        }
+        portAssociatedName = null;
+        portAssociatedDisplayId = -1;
+    }
+
+    /**
+     * 找一块触摸屏的 Location（phys 字符串），就是 addUniqueIdAssociationByPort 要的 input port。
+     */
+    private static String detectTouchPort() {
+        try {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice device = InputDevice.getDevice(id);
+                if (device == null) {
+                    continue;
+                }
+                int sources = device.getSources();
+                if ((sources & InputDevice.SOURCE_TOUCHSCREEN) == 0) {
+                    continue;
+                }
+                try {
+                    Field field = InputDevice.class.getDeclaredField("mLocation");
+                    field.setAccessible(true);
+                    Object value = field.get(device);
+                    if (value instanceof String && !((String) value).isEmpty()) {
+                        return (String) value;
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                    // 老版本没有 mLocation，继续找下一块
+                }
+            }
+        } catch (Throwable t) {
+            Ln.w(TAG + ": detectTouchPort failed", t);
+        }
+        return null;
     }
 
     public static void setTouchCallback(ITouchEventCallback callback) {
